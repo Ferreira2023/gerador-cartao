@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.1/package/dist/xlsx.full.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Roboto', sans-serif; background-color: #f0f2f5; display: flex; justify-content: center; padding: 20px; }
+    .container { width: 100%; max-width: 480px; background: white; padding: 30px; border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); }
+    h2 { color: #1a73e8; text-align: center; margin-bottom: 20px; }
+    label { display: block; margin-top: 15px; font-weight: bold; font-size: 13px; color: #555; }
+    input, select { width: 100%; padding: 12px; margin-top: 6px; border: 1px solid #ddd; border-radius: 6px; box-sizing: border-box; outline: none; }
+    .password-wrapper { display: none; }
+    #lista { margin-top: 15px; border: 1px dashed #1a73e8; border-radius: 6px; padding: 10px; background: #f8fbff; min-height: 40px; }
+    .item { display: flex; justify-content: space-between; font-size: 13px; padding: 8px 0; border-bottom: 1px solid #eee; }
+    .btn-remove { color: #d93025; cursor: pointer; font-weight: bold; padding: 0 5px; }
+    button { width: 100%; padding: 14px; background-color: #1a73e8; color: white; border: none; border-radius: 6px; margin-top: 20px; cursor: pointer; font-weight: bold; font-size: 16px; transition: 0.3s; }
+    #status { margin-top: 15px; text-align: center; color: #1a73e8; font-weight: bold; font-size: 13px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div id="geradorArea" class="container">
+    <h2>
+      GERADOR DE CARTÃO-RESPOSTA
+    </h2>
+    <input type="text" id="aval" placeholder="Nome da Avaliação">
+    <input type="text" id="disc" placeholder="Disciplina">
+    <select id="mod"><option value="26">26 Questões</option><option value="52">52 Questões</option></select>
+    <label>Adicionar Planilhas .xlsx</label>
+    <input type="file" id="fIn" accept=".xlsx" multiple onchange="addArqs()">
+    <div id="lista"></div>
+    <button id="btnG" onclick="processarTudo()">GERAR</button>
+    <div id="status"></div>
+  </div>
+
+  <script>
+    // FUNÇÃO CONVERSORA: Transforma MM em Pontos PDF (Não mexer aqui)
+    const mm = (v) => v * 2.83465;
+
+    // --- PAINEL DE CALIBRAÇÃO EM MILÍMETROS (Ajuste aqui com a Régua) ---
+    // X = Distância da borda esquerda | Y = Distância da borda INFERIOR
+    const CALIBRA = {
+      AVAL:  { x: mm(17.8), y: mm(269.0), sz: 14 },
+      DISC:  { x: mm(17.8), y: mm(263.0), sz: 12 },
+      ESCOLA:{ x: mm(37.0), y: mm(258.0), sz: 11 },
+      TURMA: { x: mm(37.0), y: mm(253.0), sz: 11 },
+      NOME:  { x: mm(37.0), y: mm(248.0), sz: 11 },
+      COD_T: { x: mm(51.0), y: mm(190.0), sz: 10 },
+      BOLHAS: { 
+        iniX: mm(54.7),  // Posição da primeira coluna (C0)
+        iniY: mm(178.0), // Posição do dígito ZERO (Alinhamento vertical)
+        espX: mm(5.2),  // Espaço entre colunas
+        espY: mm(5.40),  // Espaço entre linhas (0 a 9)
+        raio: 4.8 
+      }
+    };
+
+    let fila = [];
+    const { PDFDocument, rgb } = PDFLib;
+
+    function addArqs() {
+      const input = document.getElementById('fIn');
+      for (let f of input.files) { fila.push(f); }
+      renderLista();
+      input.value = "";
+    }
+
+    function renderLista() {
+      const l = document.getElementById('lista');
+      l.innerHTML = fila.length === 0 ? '<div style="text-align:center; color:#aaa; font-size:12px;">Fila vazia.</div>' : 
+      fila.map((f, i) => `<div class="item"><span>📂 ${f.name}</span><span class="btn-remove" onclick="remover(${i})">X</span></div>`).join('');
+    }
+    
+    function remover(i) { fila.splice(i, 1); renderLista(); }
+
+    async function processarTudo() {
+      const st = document.getElementById('status');
+      const btn = document.getElementById('btnG');
+      if(fila.length === 0) return alert("Adicione arquivos!");
+      btn.disabled = true;
+      st.innerText = "Baixando modelo...";
+      const tipo = document.getElementById('mod').value;
+      const zip = new JSZip();
+      
+      google.script.run.withSuccessHandler(async (base64) => {
+        const baseBytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+        const aval = document.getElementById('aval').value;
+        const disc = document.getElementById('disc').value;
+
+        st.innerText = "Baixando cartão extra...";
+        const extraBase64 = await new Promise((res, rej) =>
+          google.script.run.withSuccessHandler(res).withFailureHandler(rej).obterExtraPdf(tipo)
+        );
+        const extraBytes = Uint8Array.from(atob(extraBase64), c => c.charCodeAt(0));
+
+        for(let file of fila) {
+          st.innerText = "Lendo Excel: " + file.name;
+          const data = await file.arrayBuffer();
+          const workbook = XLSX.read(data);
+          const sheet = workbook.Sheets[workbook.SheetNames[0]];
+          const rows = XLSX.utils.sheet_to_json(sheet, {header: 1});
+
+          let info = rows[1] || ["", "Turma", "", "Escola"];
+          let nomeArq = `${info[1]} - ${aval} - ${disc} - ${info[3]}`.replace(/[\\/:*?"<>|]/g, "");
+
+          const pdfDoc = await PDFDocument.create();
+          const donor = await PDFDocument.load(baseBytes);
+          const extraDonor = await PDFDocument.load(extraBytes);
+
+          // ✅ CARTÃO EXTRA: primeira página
+          const [extraPage] = await pdfDoc.copyPages(extraDonor, [0]);
+          pdfDoc.addPage(extraPage);
+          extraPage.drawText(String(aval || ""), { x: CALIBRA.AVAL.x, y: CALIBRA.AVAL.y, size: CALIBRA.AVAL.sz });
+          extraPage.drawText(String(disc || ""), { x: CALIBRA.DISC.x, y: CALIBRA.DISC.y, size: CALIBRA.DISC.sz });
+
+          // Cartões dos alunos
+          for(let i = 1; i < rows.length; i++) {
+            const aluno = rows[i];
+            const codigo = String(aluno[0] || "").trim();
+            if(codigo.length !== 3) continue;
+
+            const [page] = await pdfDoc.copyPages(donor, [0]);
+            pdfDoc.addPage(page);
+
+            const draw = (val, p) => page.drawText(String(val || ""), { x: p.x, y: p.y, size: p.sz });
+
+            draw(aval, CALIBRA.AVAL);
+            draw(disc, CALIBRA.DISC);
+            draw(aluno[3], CALIBRA.ESCOLA);
+            draw(aluno[1], CALIBRA.TURMA);
+            draw(aluno[2], CALIBRA.NOME);
+            draw("CÓD: " + codigo, CALIBRA.COD_T);
+
+            for(let j=0; j<3; j++) {
+              const d = parseInt(codigo[j]);
+              page.drawCircle({
+                x: CALIBRA.BOLHAS.iniX + (j * CALIBRA.BOLHAS.espX),
+                y: CALIBRA.BOLHAS.iniY - (d * CALIBRA.BOLHAS.espY),
+                size: CALIBRA.BOLHAS.raio,
+                color: rgb(0,0,0)
+              });
+            }
+          }
+          const pdfBytes = await pdfDoc.save();
+          zip.file(nomeArq + ".pdf", pdfBytes);
+        }
+
+        st.innerText = "Gerando ZIP...";
+        const content = await zip.generateAsync({type:"blob"});
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(content);
+        link.download = `${aval} - ${disc}.zip`.replace(/[\\/:*?"<>|]/g, "");
+        link.click();
+        st.innerText = "Concluído!";
+        btn.disabled = false;
+        fila = []; renderLista();
+      }).obterBasePdf(tipo);
+    }
+  </script>
+
+
+</body>
+</html>
